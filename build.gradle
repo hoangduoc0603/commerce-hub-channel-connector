@@ -1,0 +1,61 @@
+plugins {
+    id 'java'
+    id 'org.springframework.boot' version '4.2.0'
+    id 'io.spring.dependency-management' version '1.1.7'
+}
+
+group = 'io.github.hoangduoc0603.commercehub'
+version = '0.0.1-SNAPSHOT'
+description = 'channel-connector'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+// Khung cho case 2 (docs/cases/02-lease-queue.md), chép mẫu order. Chỉ giữ thứ case cần: JdbcClient (ADR-0012),
+// Flyway, Kafka (producer), Actuator. Resource server JWT, kiểm Member, OAuth, Tink, Dockerfile, CI thêm khi
+// connector có REST hoặc lên lab.
+dependencies {
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    implementation 'org.springframework.boot:spring-boot-starter-jdbc'
+    implementation 'org.springframework.boot:spring-boot-starter-flyway'
+    implementation 'org.springframework.boot:spring-boot-starter-kafka'
+    implementation 'org.springframework.boot:spring-boot-starter-jackson'
+
+    // Cùng lý do với workspace (G1-07): kafka-clients 4.4.0 kéo lz4-java và snappy-java có CVE HIGH.
+    constraints {
+        runtimeOnly 'at.yawk.lz4:lz4-java:1.11.4'
+        runtimeOnly 'org.xerial.snappy:snappy-java:1.1.10.12'
+    }
+
+    // UUIDv7 cho eventId, UUIDv5 cho ID tất định (ADR-0009). Cùng bản với workspace.
+    implementation 'com.fasterxml.uuid:java-uuid-generator:5.2.0'
+
+    implementation 'org.flywaydb:flyway-database-postgresql'
+    runtimeOnly 'org.postgresql:postgresql'
+    runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
+
+    testImplementation 'org.springframework.boot:spring-boot-starter-jdbc-test'
+    testImplementation 'org.springframework.boot:spring-boot-starter-flyway-test'
+    testImplementation 'org.springframework.boot:spring-boot-starter-kafka-test'
+    testImplementation 'org.springframework.boot:spring-boot-testcontainers'
+    testImplementation 'org.testcontainers:testcontainers-junit-jupiter'
+    testImplementation 'org.testcontainers:testcontainers-postgresql'
+    testImplementation 'org.testcontainers:testcontainers-kafka'
+    testImplementation 'org.awaitility:awaitility'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+}
+
+tasks.named('jar') {
+    enabled = false
+}

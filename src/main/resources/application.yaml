@@ -1,0 +1,69 @@
+spring:
+  application:
+    name: channel-connector
+
+  # Chép từ order (lý do từng dòng ghi ở workspace). Runtime không migrate; test bật.
+  flyway:
+    enabled: false
+    validate-migration-naming: true
+    fail-on-missing-locations: true
+    postgresql:
+      transactional-lock: false
+    init-sqls:
+      - SET lock_timeout = '5s';
+      - SET ROLE channel_connector_owner;
+
+  kafka:
+    producer:
+      # Checkpoint chỉ dời sau khi mọi event đã được ack bởi đủ replica trong ISR (ADR-0005, ADR-0015).
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
+      properties:
+        # Gửi lại do mạng không sinh bản trùng trong log, và giữ thứ tự trong partition.
+        enable.idempotence: true
+        # Consumer tự chọn record của mình (ADR-0019), không cần type header.
+        spring.json.add.type.headers: false
+    template:
+      observation-enabled: true
+    admin:
+      auto-create: false
+
+  threads:
+    virtual:
+      enabled: true
+
+  datasource:
+    hikari:
+      pool-name: channel-connector
+
+connector:
+  sync:
+    # Tên pod trên Kubernetes.
+    instance-id: ${HOSTNAME:local}
+    lease-ttl: 5m
+    max-concurrent: 8
+    backoff:
+      initial: 30s
+      max: 15m
+    order:
+      period: 5m
+      jitter: 30s
+      overlap: 10m
+      chunk: 1d
+    scheduler:
+      enabled: true
+      poll-interval-ms: 5000
+
+logging:
+  structured:
+    format:
+      console: ecs
+
+management:
+  server:
+    port: 8081
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus

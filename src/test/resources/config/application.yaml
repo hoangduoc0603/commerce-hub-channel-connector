@@ -1,0 +1,13 @@
+# Chỉ trên classpath test. Đè application.yaml của src/main.
+spring:
+  flyway:
+    enabled: true
+
+connector:
+  sync:
+    # Ngắn để test "mất lease" không phải chờ 5 phút. Một đơn vị việc trong test xong dưới 1 s.
+    lease-ttl: 5s
+    max-concurrent: 3
+    scheduler:
+      # Test tự gọi SyncWorker.runDueOnce với instanceId riêng cho mỗi "instance".
+      enabled: false
