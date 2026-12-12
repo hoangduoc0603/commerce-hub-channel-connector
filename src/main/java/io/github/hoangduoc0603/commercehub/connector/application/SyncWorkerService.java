@@ -1,17 +1,104 @@
 package io.github.hoangduoc0603.commercehub.connector.application;
 
 import io.github.hoangduoc0603.commercehub.connector.application.port.in.SyncWorker;
+import io.github.hoangduoc0603.commercehub.connector.application.port.out.MarketplaceUnavailableException;
+import io.github.hoangduoc0603.commercehub.connector.application.port.out.SyncCursorRepository;
+import io.github.hoangduoc0603.commercehub.connector.application.port.out.SyncQueue;
+import io.github.hoangduoc0603.commercehub.connector.application.port.out.SyncQueue.ClaimedSync;
+import io.github.hoangduoc0603.commercehub.connector.domain.SyncCursor;
+import io.github.hoangduoc0603.commercehub.connector.domain.SyncWindow;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
-// ◀── PHẦN LÕI case 2, chủ repo viết: nhận việc, chạy song song có giới hạn, việc ORDER (cửa sổ, checkpoint), nhả
-// việc. Đổi cấu trúc, tách lớp, thêm phụ thuộc tùy ý; test chỉ đi qua cổng SyncWorker và SyncQueue.
-// Sẵn có để dùng: SyncQueue, ShopRepository, MarketplaceOrders, ChannelOrderPublisher, ChannelOrderEvents,
-// SyncProperties, Clock, CurrentWorkspace.
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadLocalRandom;
+
+// Vòng đời của một việc trong hàng đợi (ADR-0015): nhận → làm → xong hoặc lùi lịch. Nội dung việc ORDER ở OrderSync.
+// Không method nào ở đây được @Transactional: mỗi lần chạm DB là một transaction ngắn riêng trong adapter.
 @Service
 class SyncWorkerService implements SyncWorker {
+    private static final Logger log = LoggerFactory.getLogger(SyncWorkerService.class);
 
+    private final SyncQueue syncQueue;
+    private final SyncCursorRepository syncCursors;
+    private final OrderSync orderSync;
+    private final SyncProperties properties;
+
+    SyncWorkerService(SyncQueue syncQueue, SyncCursorRepository syncCursors, OrderSync orderSync,
+                      SyncProperties properties) {
+        this.syncQueue = syncQueue;
+        this.syncCursors = syncCursors;
+        this.orderSync = orderSync;
+        this.properties = properties;
+    }
+
+    // Giới hạn song song nằm ở số việc nhận, không ở thread pool: việc đã nhận là lease đang chạy, nên không được nhận
+    // rồi để xếp hàng. close() của executor chờ mọi việc xong.
     @Override
     public int runDueOnce(String instanceId) {
-        throw new UnsupportedOperationException("case 2: not implemented yet");
+        List<ClaimedSync> claimed = syncQueue.claimDue(instanceId, properties.maxConcurrent());
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (ClaimedSync sync : claimed) {
+                // ScopedValue không tự truyền sang luồng khác: khai Workspace bên trong task.
+                executor.execute(() -> CurrentWorkspace.callIn(sync.workspaceId(), () -> {
+                    runOne(instanceId, sync);
+                    return null;
+                }));
+            }
+        }
+        return claimed.size();
+    }
+
+    // Không ném: một Shop lỗi không được ảnh hưởng Shop khác. Không ghi được cả kết quả lỗi (DB mất kết nối) thì chỉ
+    // log: lease hết hạn rồi việc được nhận lại.
+    private void runOne(String instanceId, ClaimedSync sync) {
+        int previousFailures = 0;
+        try {
+            SyncCursor cursor = syncCursors.find(sync.workspaceId(), sync.shopId(), sync.kind()).orElseThrow();
+            previousFailures = cursor.consecutiveFailures();
+            SyncWindow window = switch (sync.kind()) {
+                case "ORDER" -> orderSync.run(cursor);
+                default -> throw new IllegalStateException("No handler for sync kind " + sync.kind());
+            };
+            if (!syncQueue.complete(sync, instanceId, window.to(), nextRunIn(window))) {
+                logLostLease(sync);
+            }
+        } catch (RuntimeException e) {
+            Duration delay = properties.backoff().delayAfter(previousFailures);
+            logFailure(sync, previousFailures + 1, delay, e);
+            try {
+                if (!syncQueue.retryLater(sync, instanceId, delay)) {
+                    logLostLease(sync);
+                }
+            } catch (RuntimeException e2) {
+                log.error("Could not reschedule {}; it will be claimed again when its lease expires", sync, e2);
+            }
+        }
+    }
+
+    // Còn tụt lại thì tới hạn lại ngay, nhưng vẫn trả chỗ: Shop đang kéo bù xếp hàng cùng các Shop khác sau mỗi đoạn.
+    private Duration nextRunIn(SyncWindow window) {
+        if (!window.caughtUp()) {
+            return Duration.ZERO;
+        }
+        long jitterMillis = properties.order().jitter().toMillis();
+        return properties.order().period().plusMillis(ThreadLocalRandom.current().nextLong(jitterMillis + 1));
+    }
+
+    // Lặp lại với cùng một Shop nghĩa là một đơn vị việc luôn dài hơn lease-ttl: Shop đó không bao giờ tiến lên.
+    private static void logLostLease(ClaimedSync sync) {
+        log.warn("Lost the lease of {} before finishing; nothing was saved, another instance takes over", sync);
+    }
+
+    private static void logFailure(ClaimedSync sync, int failures, Duration delay, RuntimeException e) {
+        if (e instanceof MarketplaceUnavailableException) {
+            log.warn("Marketplace unavailable for {} (failure {}), retrying in {}: {}", sync, failures, delay,
+                    e.getMessage());
+        } else {
+            log.error("Sync {} failed (failure {}), retrying in {}", sync, failures, delay, e);
+        }
     }
 }

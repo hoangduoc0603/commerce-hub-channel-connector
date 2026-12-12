@@ -39,8 +39,9 @@ spring:
 
 connector:
   sync:
-    # Tên pod trên Kubernetes.
-    instance-id: ${HOSTNAME:local}
+    # Tên pod để đọc log, cộng phần ngẫu nhiên cho mỗi lần khởi động. Container khởi động lại trong cùng pod giữ nguyên
+    # HOSTNAME; trùng tên thì tiến trình mới bị nhầm là chủ của lease mà tiến trình cũ để lại.
+    instance-id: ${HOSTNAME:local}-${random.uuid}
     lease-ttl: 5m
     max-concurrent: 8
     backoff:

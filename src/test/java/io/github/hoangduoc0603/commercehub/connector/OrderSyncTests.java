@@ -177,4 +177,33 @@ class OrderSyncTests extends SyncTestSupport {
         assertThat(db.cursor(shop.shopId()).checkpoint()).isAfter(checkpoint);
         assertThat(topic.forShop(shop.shopId())).hasSize(3);
     }
+
+    // Không có đơn nào trong cửa sổ vẫn là xong: checkpoint phải dời. Nếu không, Shop ít đơn có cửa sổ dài mãi ra.
+    @Test
+    void F5_2b_windowWithoutOrdersStillMovesCheckpoint() {
+        Instant checkpoint = micros(now().minus(Duration.ofHours(1)));
+        var shop = db.connectShop(newWorkspace(), channelShopId(), checkpoint);
+
+        assertThat(worker.runDueOnce(A)).isEqualTo(1);
+
+        assertThat(db.cursor(shop.shopId()).checkpoint()).isAfter(checkpoint.plus(Duration.ofMinutes(59)));
+        assertThat(topic.forShop(shop.shopId())).isEmpty();
+    }
+
+    // Số lần lỗi là LIÊN TIẾP: sàn hồi rồi lỗi lại thì backoff bắt đầu lại từ đầu, không tiếp tục từ lần trước.
+    @Test
+    void F5_2b_backoffStartsOverAfterASuccessfulRun() {
+        var shop = db.connectShop(newWorkspace(), channelShopId(), micros(now().minus(Duration.ofMinutes(20))));
+        marketplace.failNextLists(shop.channelShopId(), 3);
+        for (int i = 0; i < 4; i++) {
+            db.makeDue(shop.shopId());
+            assertThat(worker.runDueOnce(A)).isEqualTo(1);
+        }
+
+        marketplace.failNextLists(shop.channelShopId(), 1);
+        db.makeDue(shop.shopId());
+        assertThat(worker.runDueOnce(A)).isEqualTo(1);
+
+        assertThat(db.cursor(shop.shopId()).nextRunAt()).isBefore(now().plusSeconds(30).plus(SLACK));
+    }
 }

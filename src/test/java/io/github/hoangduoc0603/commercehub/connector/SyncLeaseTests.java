@@ -46,6 +46,31 @@ class SyncLeaseTests extends SyncTestSupport {
         assertThat(db.cursor(shop.shopId())).as("dòng sync_cursor giữ nguyên như B để lại").isEqualTo(afterB);
     }
 
+    // Như trên, nhưng A tỉnh lại rồi gặp lỗi. Nhánh lỗi cũng ghi sync_cursor (lùi lịch, nhả lease), nên cũng phải bị
+    // chặn: nếu không, A lùi lịch của một việc mà B đã làm xong.
+    @Test
+    void F2_4a_instanceThatLostItsLeaseAndThenFailsCannotRescheduleTheSync() throws Exception {
+        var shop = db.connectShop(newWorkspace(), channelShopId(), now().minus(Duration.ofHours(1)));
+        marketplace.seed(shop.channelShopId(), 5, now().minus(Duration.ofMinutes(50)), now().minusSeconds(60));
+        var gate = marketplace.blockNextList(shop.channelShopId());
+
+        Cursor afterB;
+        try (ExecutorService pool = Executors.newSingleThreadExecutor()) {
+            Future<Integer> slowA = pool.submit(() -> worker.runDueOnce(A));
+            gate.awaitEntered();
+            Thread.sleep(LEASE_TTL.plusSeconds(1));
+            assertThat(worker.runDueOnce(B)).isEqualTo(1);
+            afterB = db.cursor(shop.shopId());
+
+            publishFaults.failAfter(0);
+            gate.open();
+            slowA.get(30, TimeUnit.SECONDS);
+        }
+
+        assertThat(publishFaults.failures()).as("A đã gặp lỗi Kafka sau khi mất lease").isPositive();
+        assertThat(db.cursor(shop.shopId())).isEqualTo(afterB);
+    }
+
     // Việc xong thì nhả: tới hạn lần sau là instance nào cũng nhận được ngay, không phải chờ lease cũ hết hạn.
     @Test
     void F5_2b_finishedSyncCanBeClaimedByAnyInstanceAsSoonAsItIsDue() {

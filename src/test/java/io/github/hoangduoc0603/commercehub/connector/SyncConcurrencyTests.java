@@ -44,6 +44,23 @@ class SyncConcurrencyTests extends SyncTestSupport {
                 assertThat(db.cursor(shop.shopId()).nextRunAt()).isAfter(now().plus(Duration.ofMinutes(4))));
     }
 
+    // Ba Shop trong cùng một lượt nhận, một Shop lỗi: hai Shop kia vẫn xong.
+    @Test
+    void F2_4a_oneFailingShopDoesNotStopTheOthersInTheSameBatch() {
+        Instant checkpoint = ConnectorDb.micros(now().minus(Duration.ofMinutes(30)));
+        ShopRow failing = db.connectShop(newWorkspace(), channelShopId(), checkpoint);
+        List<ShopRow> healthy = List.of(
+                db.connectShop(newWorkspace(), channelShopId(), checkpoint),
+                db.connectShop(newWorkspace(), channelShopId(), checkpoint));
+        marketplace.failNextLists(failing.channelShopId(), 1);
+
+        assertThat(worker.runDueOnce(A)).isEqualTo(3);
+
+        assertThat(db.cursor(failing.shopId()).checkpoint()).isEqualTo(checkpoint);
+        assertThat(healthy).allSatisfy(shop ->
+                assertThat(db.cursor(shop.shopId()).checkpoint()).isAfter(checkpoint));
+    }
+
     // Hai instance cùng chạy vòng lặp trên 12 Shop đang kéo bù 2 ngày. Không lúc nào hai instance cùng làm một Shop,
     // mọi Shop đuổi kịp, mọi đơn lên topic, cửa sổ của mỗi Shop nối nhau không hở.
     @Test
