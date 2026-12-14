@@ -21,8 +21,8 @@ import org.testcontainers.utility.MountableFile;
 
 // Chép mẫu order (lý do từng dòng ghi ở workspace): PostgreSQL + PgBouncer transaction như pg-main trên lab, Kafka như
 // cụm main. Runtime đi qua PgBouncer bằng channel_connector_app; Flyway nối thẳng postgres bằng _migrator.
-// Thêm cho case 2: sàn giả (FakeMarketplace) thay cổng MarketplaceOrders, và lớp bọc bơm lỗi quanh publisher của app.
-// Thêm cho case 4: FakeMarketplaceAuth thay cổng MarketplaceAuth.
+// Thêm cho case 2: lớp bọc bơm lỗi quanh publisher của app. Sàn giả ở cổng (case 2, 4) nằm ở FakePortsConfiguration;
+// sàn giả HTTP (case 7) ở FakeShopeeConfiguration.
 @TestConfiguration(proxyBeanMethods = false)
 class TestcontainersConfiguration {
 
@@ -99,18 +99,6 @@ class TestcontainersConfiguration {
     @Bean
     OrderTopicReader orderTopicReader(KafkaContainer kafka) {
         return new OrderTopicReader(kafka.getBootstrapServers());
-    }
-
-    // Bean duy nhất của cổng MarketplaceOrders trong test.
-    @Bean
-    FakeMarketplace fakeMarketplace() {
-        return new FakeMarketplace();
-    }
-
-    // Bean duy nhất của cổng MarketplaceAuth trong test (case 4).
-    @Bean
-    FakeMarketplaceAuth fakeMarketplaceAuth() {
-        return new FakeMarketplaceAuth();
     }
 
     @Bean

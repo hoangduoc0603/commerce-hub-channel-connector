@@ -65,6 +65,12 @@ connector:
     refresh-claim-ttl: 60s
     retry-when-busy: 30s
 
+  # Adapter Shopee (case 7). Lab: base URL của marketplace-sim; partner key mount từ Sealed Secret.
+  shopee:
+    base-url: ${SHOPEE_BASE_URL:https://partner.shopeemobile.com}
+    partner-id: ${SHOPEE_PARTNER_ID:0}
+    partner-key: ${SHOPEE_PARTNER_KEY:}
+
 logging:
   structured:
     format:

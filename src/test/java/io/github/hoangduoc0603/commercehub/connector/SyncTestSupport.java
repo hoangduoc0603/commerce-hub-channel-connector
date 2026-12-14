@@ -21,7 +21,7 @@ import org.springframework.context.annotation.Import;
 // Chung cho các lớp test case 2 và case 4. Mọi lớp dùng chung một Spring context (cùng container). Các test chạy tuần tự, mỗi test
 // bắt đầu với bảng rỗng: SyncWorker nhận MỌI việc tới hạn trong DB, nên dữ liệu test trước sẽ lẫn vào test sau.
 @SpringBootTest
-@Import(TestcontainersConfiguration.class)
+@Import({TestcontainersConfiguration.class, FakePortsConfiguration.class})
 abstract class SyncTestSupport {
 
     // Khớp src/test/resources/config/application.yaml và application.yaml của src/main.
