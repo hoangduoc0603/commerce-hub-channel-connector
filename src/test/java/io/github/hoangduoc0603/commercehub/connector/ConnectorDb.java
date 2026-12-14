@@ -38,8 +38,90 @@ final class ConnectorDb {
     record ShopRow(UUID shopId, UUID workspaceId, String channelShopId) {
     }
 
+    record TokenCursor(Instant nextRunAt, @Nullable String leaseOwner, int consecutiveFailures) {
+    }
+
+    record ShopStatus(String status, @Nullable String disconnectedReason) {
+    }
+
+    // Dòng shop_authorization như nằm trên đĩa (ciphertext, chưa giải mã).
+    record AuthorizationRow(byte[] tokens, long keyId, long tokenVersion, @Nullable String refreshOwner) {
+    }
+
     void truncate() {
-        jdbc.sql("truncate sync_cursor, shop").update();
+        jdbc.sql("truncate shop_authorization, sync_cursor, shop").update();
+    }
+
+    // Shop Active chưa có dòng sync_cursor nào (case 4 tự thêm dòng TOKEN khi cần).
+    ShopRow shopOnly(UUID workspaceId, String channelShopId) {
+        UUID shopId = Generators.timeBasedEpochGenerator().generate();
+        jdbc.sql("""
+                        insert into shop (id, workspace_id, marketplace, channel_shop_id, status)
+                        values (?, ?, 'SHOPEE', ?, 'Active')""")
+                .params(shopId, workspaceId, channelShopId)
+                .update();
+        return new ShopRow(shopId, workspaceId, channelShopId);
+    }
+
+    // Dòng sync_cursor TOKEN đã tới hạn, như luồng kết nối Shop sẽ tạo.
+    void addDueTokenCursor(ShopRow shop) {
+        jdbc.sql("""
+                        insert into sync_cursor (workspace_id, shop_id, kind, next_run_at)
+                        values (?, ?, 'TOKEN', now() - interval '1 second')""")
+                .params(shop.workspaceId(), shop.shopId())
+                .update();
+    }
+
+    TokenCursor tokenCursor(UUID shopId) {
+        return jdbc.sql("""
+                        select next_run_at, lease_owner, consecutive_failures
+                        from sync_cursor where shop_id = ? and kind = 'TOKEN'""")
+                .param(shopId)
+                .query((rs, n) -> new TokenCursor(
+                        instant(rs.getObject("next_run_at", OffsetDateTime.class)),
+                        rs.getString("lease_owner"),
+                        rs.getInt("consecutive_failures")))
+                .single();
+    }
+
+    void makeTokenCursorDue(UUID shopId) {
+        jdbc.sql("update sync_cursor set next_run_at = now() - interval '1 second' where shop_id = ? and kind = 'TOKEN'")
+                .param(shopId)
+                .update();
+    }
+
+    ShopStatus shopStatus(UUID shopId) {
+        return jdbc.sql("select status, disconnected_reason from shop where id = ?")
+                .param(shopId)
+                .query(ShopStatus.class)
+                .single();
+    }
+
+    java.util.Optional<AuthorizationRow> authorization(UUID shopId) {
+        return jdbc.sql("""
+                        select tokens, key_id, token_version, refresh_owner
+                        from shop_authorization where shop_id = ?""")
+                .param(shopId)
+                .query((rs, n) -> new AuthorizationRow(rs.getBytes("tokens"), rs.getLong("key_id"),
+                        rs.getLong("token_version"), rs.getString("refresh_owner")))
+                .optional();
+    }
+
+    // Như một instance đã nhận quyền refresh rồi chết. untilSql: biểu thức SQL cho refresh_until.
+    void setRefreshClaim(UUID shopId, String owner, String untilSql) {
+        jdbc.sql("update shop_authorization set refresh_owner = ?, refresh_until = " + untilSql + " where shop_id = ?")
+                .params(owner, shopId)
+                .update();
+    }
+
+    // Kẻ có quyền ghi DB chép ciphertext của Shop này sang dòng của Shop khác.
+    void copyTokens(UUID fromShopId, UUID toShopId) {
+        jdbc.sql("""
+                        update shop_authorization
+                        set tokens = (select tokens from shop_authorization where shop_id = ?)
+                        where shop_id = ?""")
+                .params(fromShopId, toShopId)
+                .update();
     }
 
     // Như luồng kết nối Shop (F2.1a) sẽ làm: Shop Active và dòng sync_cursor ORDER đã tới hạn (next_run_at theo đồng

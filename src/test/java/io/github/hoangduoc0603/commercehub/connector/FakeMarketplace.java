@@ -199,7 +199,7 @@ final class FakeMarketplace implements MarketplaceOrders {
         private final CountDownLatch entered = new CountDownLatch(1);
         private final CountDownLatch opened = new CountDownLatch(1);
 
-        private void pass() {
+        void pass() {
             entered.countDown();
             try {
                 if (!opened.await(60, TimeUnit.SECONDS)) {

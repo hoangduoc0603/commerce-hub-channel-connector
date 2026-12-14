@@ -1,5 +1,6 @@
 package io.github.hoangduoc0603.commercehub.connector.adapter.out.persistence;
 
+import java.sql.Types;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -7,6 +8,7 @@ import java.util.List;
 
 import io.github.hoangduoc0603.commercehub.connector.application.SyncProperties;
 import io.github.hoangduoc0603.commercehub.connector.application.port.out.SyncQueue;
+import org.jspecify.annotations.Nullable;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
@@ -43,17 +45,19 @@ class JdbcSyncQueue implements SyncQueue {
     // Kiểm lease và ghi nằm trong cùng một câu UPDATE. Đọc lease trước rồi mới ghi thì lease có thể hết hạn ở giữa.
     @Override
     @Transactional
-    public boolean complete(ClaimedSync sync, String instanceId, Instant checkpoint, Duration nextRunIn) {
+    public boolean complete(ClaimedSync sync, String instanceId, @Nullable Instant checkpoint, Duration nextRunIn) {
         return jdbc.sql("""
                         update sync_cursor
-                        set checkpoint = :checkpoint,
+                        set checkpoint = coalesce(:checkpoint, checkpoint),
                             next_run_at = now() + make_interval(secs => :nextRunInSeconds),
                             consecutive_failures = 0,
                             lease_owner = null,
                             lease_until = null
                         where workspace_id = :workspaceId and shop_id = :shopId and kind = :kind
                           and lease_owner = :owner and lease_until > now()""")
-                .param("checkpoint", checkpoint.atOffset(ZoneOffset.UTC))
+                // Kiểu SQL ghi rõ: với null, pgjdbc không đoán được kiểu cho coalesce.
+                .param("checkpoint", checkpoint == null ? null : checkpoint.atOffset(ZoneOffset.UTC),
+                        Types.TIMESTAMP_WITH_TIMEZONE)
                 .param("nextRunInSeconds", seconds(nextRunIn))
                 .param("workspaceId", sync.workspaceId())
                 .param("shopId", sync.shopId())

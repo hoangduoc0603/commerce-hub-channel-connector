@@ -19,7 +19,7 @@ repositories {
 }
 
 // Khung cho case 2 (docs/cases/02-lease-queue.md), chép mẫu order. Chỉ giữ thứ case cần: JdbcClient (ADR-0012),
-// Flyway, Kafka (producer), Actuator. Resource server JWT, kiểm Member, OAuth, Tink, Dockerfile, CI thêm khi
+// Flyway, Kafka (producer), Actuator; Tink từ case 4. Resource server JWT, kiểm Member, OAuth, Dockerfile, CI thêm khi
 // connector có REST hoặc lên lab.
 dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
@@ -36,6 +36,9 @@ dependencies {
 
     // UUIDv7 cho eventId, UUIDv5 cho ID tất định (ADR-0009). Cùng bản với workspace.
     implementation 'com.fasterxml.uuid:java-uuid-generator:5.2.0'
+
+    // Mã hóa token sàn khi lưu (N11, ADR-0016, case 4).
+    implementation 'com.google.crypto.tink:tink:1.24.0'
 
     implementation 'org.flywaydb:flyway-database-postgresql'
     runtimeOnly 'org.postgresql:postgresql'
@@ -59,3 +62,4 @@ tasks.named('test') {
 tasks.named('jar') {
     enabled = false
 }
+

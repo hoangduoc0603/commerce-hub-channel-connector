@@ -11,3 +11,8 @@ connector:
     scheduler:
       # Test tự gọi SyncWorker.runDueOnce với instanceId riêng cho mỗi "instance".
       enabled: false
+  tokens:
+    # Keyset chỉ cho test, sinh 2026-12-14. Chỉ bảo vệ token giả của FakeMarketplaceAuth (ADR-0016).
+    keyset: classpath:tink/test-keyset.json
+    # Ngắn để test "quyền refresh của instance chết hết hạn" không phải chờ.
+    refresh-claim-ttl: 5s

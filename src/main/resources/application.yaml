@@ -55,6 +55,15 @@ connector:
     scheduler:
       enabled: true
       poll-interval-ms: 5000
+  # Case 4 (F2.2a, ADR-0016, ADR-0022).
+  tokens:
+    # Keyset Tink JSON, mount từ Sealed Secret khi lên lab. Không có file thì ứng dụng không khởi động.
+    keyset: file:${CONNECTOR_TOKEN_KEYSET:/etc/channel-connector/tink/keyset.json}
+    # Shopee: access token 4 giờ, làm mới ở mốc hết hạn − 30 phút (spec G1, story 43).
+    refresh-before: 30m
+    # Gấp nhiều lần timeout HTTP của lời gọi refresh (adapter đặt khoảng 10 s).
+    refresh-claim-ttl: 60s
+    retry-when-busy: 30s
 
 logging:
   structured:

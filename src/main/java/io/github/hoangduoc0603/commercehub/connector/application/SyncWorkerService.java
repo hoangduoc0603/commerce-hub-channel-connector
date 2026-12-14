@@ -7,16 +7,19 @@ import io.github.hoangduoc0603.commercehub.connector.application.port.out.SyncQu
 import io.github.hoangduoc0603.commercehub.connector.application.port.out.SyncQueue.ClaimedSync;
 import io.github.hoangduoc0603.commercehub.connector.domain.SyncCursor;
 import io.github.hoangduoc0603.commercehub.connector.domain.SyncWindow;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadLocalRandom;
 
-// Vòng đời của một việc trong hàng đợi (ADR-0015): nhận → làm → xong hoặc lùi lịch. Nội dung việc ORDER ở OrderSync.
+// Vòng đời của một việc trong hàng đợi (ADR-0015): nhận → làm → xong hoặc lùi lịch. Nội dung việc ORDER ở OrderSync,
+// việc TOKEN ở TokenSync (case 4).
 // Không method nào ở đây được @Transactional: mỗi lần chạm DB là một transaction ngắn riêng trong adapter.
 @Service
 class SyncWorkerService implements SyncWorker {
@@ -25,14 +28,20 @@ class SyncWorkerService implements SyncWorker {
     private final SyncQueue syncQueue;
     private final SyncCursorRepository syncCursors;
     private final OrderSync orderSync;
+    private final TokenSync tokenSync;
     private final SyncProperties properties;
 
     SyncWorkerService(SyncQueue syncQueue, SyncCursorRepository syncCursors, OrderSync orderSync,
-                      SyncProperties properties) {
+                      TokenSync tokenSync, SyncProperties properties) {
         this.syncQueue = syncQueue;
         this.syncCursors = syncCursors;
         this.orderSync = orderSync;
+        this.tokenSync = tokenSync;
         this.properties = properties;
+    }
+
+    // Kết quả một đơn vị việc. checkpoint null: loại việc không có checkpoint (TOKEN), giữ nguyên cột.
+    private record Done(@Nullable Instant checkpoint, Duration nextRunIn) {
     }
 
     // Giới hạn song song nằm ở số việc nhận, không ở thread pool: việc đã nhận là lease đang chạy, nên không được nhận
@@ -59,11 +68,15 @@ class SyncWorkerService implements SyncWorker {
         try {
             SyncCursor cursor = syncCursors.find(sync.workspaceId(), sync.shopId(), sync.kind()).orElseThrow();
             previousFailures = cursor.consecutiveFailures();
-            SyncWindow window = switch (sync.kind()) {
-                case "ORDER" -> orderSync.run(cursor);
+            Done done = switch (sync.kind()) {
+                case "ORDER" -> {
+                    SyncWindow window = orderSync.run(cursor);
+                    yield new Done(window.to(), nextRunIn(window));
+                }
+                case "TOKEN" -> new Done(null, tokenSync.run(cursor));
                 default -> throw new IllegalStateException("No handler for sync kind " + sync.kind());
             };
-            if (!syncQueue.complete(sync, instanceId, window.to(), nextRunIn(window))) {
+            if (!syncQueue.complete(sync, instanceId, done.checkpoint(), done.nextRunIn())) {
                 logLostLease(sync);
             }
         } catch (RuntimeException e) {
