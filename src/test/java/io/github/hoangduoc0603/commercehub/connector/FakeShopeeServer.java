@@ -42,9 +42,10 @@ import tools.jackson.databind.json.JsonMapper;
 //
 // Nút bơm lỗi (SIM-17 thu nhỏ), theo nhóm endpoint: ORDER (list + detail) và AUTH (refresh).
 //   hang          — nhận request rồi không trả lời (tới khi reset). AUTH: sàn xoay vòng token XONG rồi mới treo.
+//   delay         — mỗi request chậm thêm một khoảng rồi trả bình thường.
 //   failAll       — sàn sập: mọi request lỗi với status và mã error cho trước.
 //   failNext      — n request kế tiếp lỗi, sau đó bình thường.
-//   failAlternate — request thứ 1, 3, 5… của nhóm lỗi (lỗi 50% tất định).
+//   failEvery     — cứ every request thì một request lỗi (tỷ lệ lỗi tất định).
 //   failShop      — mọi request của một Shop lỗi (token Shop hỏng); Shop khác bình thường.
 // Ghi lại mọi request để test đếm như bộ đếm của Simulator (N8): theo nhóm, theo Shop, và số request "khác nhau" (bỏ
 // timestamp, sign, access_token: một lần retry của cùng lời gọi có cùng khóa).
@@ -72,13 +73,16 @@ final class FakeShopeeServer implements AutoCloseable {
     private record Hang() implements Fault {
     }
 
+    private record Delay(Duration delay) implements Fault {
+    }
+
     private record Fail(int status, String error, String message) implements Fault {
     }
 
     private record FailNext(Fail fail, AtomicInteger left) implements Fault {
     }
 
-    private record FailAlternate(Fail fail, AtomicInteger counter) implements Fault {
+    private record FailEvery(Fail fail, int every, AtomicInteger counter) implements Fault {
     }
 
     private static final class ShopState {
@@ -216,6 +220,11 @@ final class FakeShopeeServer implements AutoCloseable {
         faults.put(group, new Hang());
     }
 
+    // Mỗi request của nhóm chậm thêm chừng này rồi trả bình thường (sàn chậm nhưng chưa tới timeout).
+    void delay(Group group, Duration delay) {
+        faults.put(group, new Delay(delay));
+    }
+
     void failAll(Group group, int status, String error) {
         faults.put(group, fail(status, error));
     }
@@ -224,8 +233,9 @@ final class FakeShopeeServer implements AutoCloseable {
         faults.put(group, new FailNext(fail(status, error), new AtomicInteger(times)));
     }
 
-    void failAlternate(Group group, int status, String error) {
-        faults.put(group, new FailAlternate(fail(status, error), new AtomicInteger()));
+    // Request thứ 1, 1 + every, 1 + 2 × every… của nhóm lỗi: tỷ lệ lỗi 1/every, tất định.
+    void failEvery(Group group, int every, int status, String error) {
+        faults.put(group, new FailEvery(fail(status, error), every, new AtomicInteger()));
     }
 
     void failShop(long shopId, int status, String error) {
@@ -332,6 +342,7 @@ final class FakeShopeeServer implements AutoCloseable {
             case null -> {
             }
             case Hang h -> hang = true;
+            case Delay(Duration delay) -> sleep(delay);
             case Fail f -> {
                 return Response.error(f);
             }
@@ -340,8 +351,8 @@ final class FakeShopeeServer implements AutoCloseable {
                     return Response.error(f);
                 }
             }
-            case FailAlternate(Fail f, AtomicInteger counter) -> {
-                if (counter.getAndIncrement() % 2 == 0) {
+            case FailEvery(Fail f, int every, AtomicInteger counter) -> {
+                if (counter.getAndIncrement() % every == 0) {
                     return Response.error(f);
                 }
             }
@@ -451,6 +462,14 @@ final class FakeShopeeServer implements AutoCloseable {
         state.previousAccessToken = state.accessToken;
         state.accessToken = "acc-" + shopId + "-" + state.generation;
         state.refreshToken = "ref-" + shopId + "-" + state.generation + "-" + UUID.randomUUID();
+    }
+
+    private static void sleep(Duration delay) {
+        try {
+            Thread.sleep(delay);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private void awaitRelease() {

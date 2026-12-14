@@ -20,11 +20,11 @@ import org.junit.jupiter.api.Test;
 
 // Case 7: chịu lỗi khi gọi sàn (N7, N8, N4, BR-10). docs/cases/07-resilience.md.
 // Seam: SyncWorker.runDueOnce (như SyncScheduler) → adapter Shopee thật → HTTP → FakeShopeeServer bơm lỗi; kết quả đọc ở
-// bộ đếm của sàn giả, dòng sync_cursor, shop_authorization và topic channel.orders. Test không biết lớp chịu lỗi nằm ở
-// đâu, tên gì, dùng thư viện nào.
+// bộ đếm của sàn giả, dòng sync_cursor, shop_authorization và topic channel.orders. Test chỉ chạm lớp chịu lỗi
+// (ShopeeResilience) để đặt lại trạng thái giữa các test, không kiểm bên trong nó.
 //
-// Mốc thời gian dưới đây là YÊU CẦU ở cấu hình test (src/test/resources/config/application.yaml). Chủ repo chọn giá
-// trị cấu hình của mình sao cho thỏa, rồi chọn giá trị production riêng ở application.yaml và giải thích được vì sao.
+// Mốc thời gian dưới đây là YÊU CẦU ở cấu hình test (src/test/resources/config/application.yaml). Giá trị production
+// riêng ở application.yaml, lý do ở docs/cases/07-resilience.md.
 class MarketplaceResilienceTests extends ShopeeTestSupport {
 
     // Một việc (ORDER hoặc TOKEN) gặp sàn treo phải trả slot trong chừng này, kể cả mọi lần thử lại bên trong. Nhỏ hơn
@@ -40,6 +40,7 @@ class MarketplaceResilienceTests extends ShopeeTestSupport {
     // Sàn hồi phục: mọi Shop kéo được đơn lại trong chừng này.
     static final Duration RECOVERY_DEADLINE = Duration.ofSeconds(15);
     static final Duration SLACK = Duration.ofSeconds(2);
+    static final Duration LEASE_TTL = Duration.ofSeconds(5);
 
     // ---- Timeout ----
 
@@ -114,6 +115,24 @@ class MarketplaceResilienceTests extends ShopeeTestSupport {
         assertThat(cursor.nextRunAt()).isAfter(now());
     }
 
+    // Sàn chậm nhưng chưa tới timeout (0,9 s mỗi lời gọi, timeout 1 s). Cửa sổ có 400 đơn: 4 trang list + 8 lô detail,
+    // tức khoảng 11 s, quá lease 5 s. Không có hạn chót theo việc thì việc chạy hết rồi mới biết đã mất lease: mọi lời
+    // gọi vô ích, và instance khác có thể đã nhận lại Shop này. Việc phải dừng gọi sàn trước khi lease hết hạn.
+    @Test
+    void N7_slowApiStopsTheJobBeforeItsLeaseExpires() {
+        Instant checkpoint = micros(now().minus(Duration.ofMinutes(3)));
+        ShopRow shop = connectForOrders(checkpoint);
+        shopee.seedOrders(shopeeId(shop), 400, checkpoint.minusSeconds(60), now().minusSeconds(10));
+        shopee.delay(ORDER, Duration.ofMillis(900));
+
+        assertThat(runOnce(LEASE_TTL.plus(SLACK))).isEqualTo(1);
+
+        Cursor cursor = db.cursor(shop.shopId());
+        assertThat(cursor.leaseOwner()).as("việc kịp ghi kết quả trước khi lease hết hạn").isNull();
+        assertThat(cursor.checkpoint()).isEqualTo(checkpoint);
+        assertThat(cursor.nextRunAt()).isAfter(now());
+    }
+
     // ---- Circuit breaker ----
 
     // Sàn sập (SIM-17). 20 Shop tới hạn cùng lúc. Gọi tiếp từng Shop chỉ đổ thêm tải lên sàn đang chết và tốn thời
@@ -184,18 +203,39 @@ class MarketplaceResilienceTests extends ShopeeTestSupport {
         assertThat(topic.forShop(healthy.shopId())).hasSize(2);
     }
 
+    // Breaker của API đơn đang mở (sàn trả 500 cho get_order_*). API ủy quyền vẫn khỏe: refresh phải đi qua. Một breaker
+    // chung cho cả Shopee sẽ chặn luôn refresh, và Shop mất token vì lỗi của một API khác.
+    @Test
+    void N7_openOrderBreakerDoesNotBlockTokenRefresh() {
+        Instant checkpoint = micros(now().minus(Duration.ofMinutes(3)));
+        for (int i = 0; i < 10; i++) {
+            connectForOrders(checkpoint);
+        }
+        shopee.failAll(ORDER, 500, "error_server");
+        runUntilIdle(Duration.ofSeconds(20));
+        int ordersBefore = shopee.requests(ORDER).size();
+
+        ShopRow tokenShop = connectForTokens(Duration.ofMinutes(10));
+        long version = stored(tokenShop).tokenVersion();
+        assertThat(runOnce(JOB_BUDGET.plus(SLACK))).isEqualTo(1);
+
+        assertThat(stored(tokenShop).tokenVersion()).as("token đã được làm mới").isEqualTo(version + 1);
+        assertThat(shopee.requests(ORDER)).as("breaker của API đơn vẫn mở").hasSize(ordersBefore);
+    }
+
     // ---- Retry budget ----
 
-    // Xanh sẵn; đỏ khi retry không có giới hạn tổng. Sàn lỗi 50% (quá tải một phần). Retry theo từng lời gọi (3 lần
-    // mỗi lời gọi) nhân tải lên sàn đúng lúc sàn yếu nhất, và Shopee hạn chế app retry dồn dập (N8, SIM-16).
+    // Sàn lỗi một phần: 1/3 request trả error_server, dưới ngưỡng mở breaker (50%), nên chỉ retry budget giữ được tải.
+    // Thử lại theo từng lời gọi mà không giới hạn tổng thì mọi lỗi đều sinh thêm request, tải lên sàn tăng thêm khoảng
+    // một phần ba đúng lúc sàn yếu, và Shopee hạn chế app retry dồn dập (N8, SIM-16).
     @Test
     void N8_partialOutageDoesNotMultiplyRequests() {
         Instant checkpoint = micros(now().minus(Duration.ofMinutes(3)));
-        for (int i = 0; i < 30; i++) {
+        for (int i = 0; i < 60; i++) {
             ShopRow shop = connectForOrders(checkpoint);
             shopee.seedOrders(shopeeId(shop), 1, checkpoint.minusSeconds(60), now().minusSeconds(10));
         }
-        shopee.failAlternate(ORDER, 500, "error_server");
+        shopee.failEvery(ORDER, 3, 500, "error_server");
 
         runUntilIdle(Duration.ofSeconds(30));
 

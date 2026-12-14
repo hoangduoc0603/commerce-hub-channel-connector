@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import com.fasterxml.uuid.Generators;
 import io.github.hoangduoc0603.commercehub.connector.ConnectorDb.ShopRow;
+import io.github.hoangduoc0603.commercehub.connector.adapter.out.shopee.ShopeeResilience;
 import io.github.hoangduoc0603.commercehub.connector.application.CurrentWorkspace;
 import io.github.hoangduoc0603.commercehub.connector.application.port.in.SyncWorker;
 import io.github.hoangduoc0603.commercehub.connector.application.port.out.ShopAuthorizationRepository;
@@ -53,10 +54,16 @@ abstract class ShopeeTestSupport {
     @Autowired
     ShopAuthorizationRepository authorizations;
 
+    // Breaker và retry budget sống theo tiến trình, mà mọi test dùng chung một context: không đặt lại thì breaker mà
+    // test "sàn sập" đã mở sẽ chặn test sau.
+    @Autowired
+    ShopeeResilience resilience;
+
     @BeforeEach
     void cleanState() {
         shopee.reset();
         db.truncate();
+        resilience.reset();
     }
 
     // Thả mọi request còn treo để luồng của test trước không chạy lấn sang test sau.

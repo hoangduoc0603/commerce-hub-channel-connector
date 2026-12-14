@@ -29,6 +29,10 @@ dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-jackson'
     // Adapter Shopee gọi sàn qua HTTP (case 7). RestClient trên JDK HttpClient: không thêm thư viện HTTP nào.
     implementation 'org.springframework.boot:spring-boot-starter-restclient'
+    // Circuit breaker cho lời gọi sàn và metric của nó (case 7). Chỉ lõi, không qua Spring Cloud Circuit Breaker:
+    // breaker dựng bằng code trong adapter, cấu hình ở connector.shopee.*. Retry và retry budget tự viết.
+    implementation 'io.github.resilience4j:resilience4j-circuitbreaker:2.4.0'
+    implementation 'io.github.resilience4j:resilience4j-micrometer:2.4.0'
 
     // Cùng lý do với workspace (G1-07): kafka-clients 4.4.0 kéo lz4-java và snappy-java có CVE HIGH.
     constraints {

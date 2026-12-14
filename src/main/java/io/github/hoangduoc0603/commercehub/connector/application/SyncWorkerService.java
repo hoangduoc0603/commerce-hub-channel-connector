@@ -68,14 +68,16 @@ class SyncWorkerService implements SyncWorker {
         try {
             SyncCursor cursor = syncCursors.find(sync.workspaceId(), sync.shopId(), sync.kind()).orElseThrow();
             previousFailures = cursor.consecutiveFailures();
-            Done done = switch (sync.kind()) {
+            // Lời gọi sàn phải xong trước khi lease hết hạn, còn chừa thời gian ghi kết quả (case 7).
+            Instant deadline = Instant.now().plus(properties.leaseTtl().multipliedBy(4).dividedBy(5));
+            Done done = CallDeadline.callWithin(deadline, () -> switch (sync.kind()) {
                 case "ORDER" -> {
                     SyncWindow window = orderSync.run(cursor);
                     yield new Done(window.to(), nextRunIn(window));
                 }
                 case "TOKEN" -> new Done(null, tokenSync.run(cursor));
                 default -> throw new IllegalStateException("No handler for sync kind " + sync.kind());
-            };
+            });
             if (!syncQueue.complete(sync, instanceId, done.checkpoint(), done.nextRunIn())) {
                 logLostLease(sync);
             }

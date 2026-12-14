@@ -16,3 +16,22 @@ connector:
     keyset: classpath:tink/test-keyset.json
     # Ngắn để test "quyền refresh của instance chết hết hạn" không phải chờ.
     refresh-claim-ttl: 5s
+  # Case 7: số nhỏ để test chạy nhanh. Thỏa các mốc của MarketplaceResilienceTests: một việc gặp sàn treo xong trong
+  # 4 s (2 × 1 s, nhỏ hơn hạn chót 80% × lease 5 s), sàn sập mở breaker sau 5 lời gọi, hồi phục sau 1 s.
+  shopee:
+    connect-timeout: 500ms
+    read-timeout: 1s
+    orders:
+      retry-wait: 50ms
+      retry-budget-max: 3
+      breaker:
+        sliding-window: 10
+        minimum-calls: 5
+        slow-call: 1s
+        open-wait: 1s
+        half-open-calls: 2
+    auth:
+      breaker:
+        minimum-calls: 5
+        slow-call: 1s
+        open-wait: 1s

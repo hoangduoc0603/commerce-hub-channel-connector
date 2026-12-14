@@ -62,6 +62,26 @@ class SyncClaimTests extends SyncTestSupport {
         assertThat(new HashSet<>(claimed)).isEqualTo(shops);
     }
 
+    // Case 7 (N7): việc TOKEN vừa tới hạn được nhận trước các việc ORDER đã chờ lâu hơn. API đơn hỏng làm việc ORDER
+    // chất đống với next_run_at cũ; xếp theo next_run_at thuần thì việc TOKEN chờ sau tất cả, và token hết hạn.
+    @Test
+    void N7_tokenSyncIsClaimedBeforeOlderOrderSyncs() {
+        UUID workspace = newWorkspace();
+        for (int i = 0; i < 5; i++) {
+            var shop = db.connectShop(workspace, channelShopId(), now().minusSeconds(3600));
+            db.setNextRunAt(shop.shopId(), "now() - interval '1 hour'");
+        }
+        var tokenShop = db.shopOnly(workspace, channelShopId());
+        db.addDueTokenCursor(tokenShop);
+
+        List<ClaimedSync> claimed = queue.claimDue(A, 1);
+
+        assertThat(claimed).singleElement().satisfies(sync -> {
+            assertThat(sync.kind()).isEqualTo("TOKEN");
+            assertThat(sync.shopId()).isEqualTo(tokenShop.shopId());
+        });
+    }
+
     @Test
     void claimReturnsAtMostTheRequestedNumber() {
         UUID workspace = newWorkspace();

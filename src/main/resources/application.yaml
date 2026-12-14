@@ -70,6 +70,39 @@ connector:
     base-url: ${SHOPEE_BASE_URL:https://partner.shopeemobile.com}
     partner-id: ${SHOPEE_PARTNER_ID:0}
     partner-key: ${SHOPEE_PARTNER_KEY:}
+    # Case 7 (N7, N8, N4). Lý do từng số: docs/cases/07-resilience.md mục "Quyết định".
+    # p99 bình thường của API đơn khoảng 0,5 s. 5 s là "chắc chắn hỏng", và 2 lần × 5 s vẫn nhỏ so với lease 5 phút.
+    connect-timeout: 2s
+    read-timeout: 5s
+    orders:
+      max-attempts: 2
+      retry-wait: 200ms
+      # Thử lại tối đa khoảng 10% số lời gọi (SRE book ch. 22), cộng 10 lượt cho lỗi lẻ tẻ.
+      retry-budget-ratio: 0.1
+      retry-budget-max: 10
+      breaker:
+        sliding-window: 20
+        minimum-calls: 10
+        failure-rate-percent: 50
+        slow-call: 3s
+        slow-call-rate-percent: 80
+        open-wait: 30s
+        half-open-calls: 3
+    auth:
+      # Refresh token xoay vòng: gửi lại một refresh đã tới sàn chắc chắn bị từ chối (BR-10).
+      max-attempts: 1
+      retry-wait: 200ms
+      retry-budget-ratio: 0
+      retry-budget-max: 0
+      breaker:
+        # Refresh hiếm (mỗi Shop 4 giờ một lần): cửa sổ nhỏ để kịp mở.
+        sliding-window: 10
+        minimum-calls: 5
+        failure-rate-percent: 50
+        slow-call: 3s
+        slow-call-rate-percent: 80
+        open-wait: 30s
+        half-open-calls: 2
 
 logging:
   structured:

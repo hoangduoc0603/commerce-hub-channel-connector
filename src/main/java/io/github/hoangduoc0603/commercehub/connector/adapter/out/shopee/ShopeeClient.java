@@ -6,6 +6,8 @@ import java.util.Map;
 import java.util.Set;
 
 import io.github.hoangduoc0603.commercehub.connector.application.port.out.MarketplaceUnavailableException;
+import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
+import org.springframework.boot.http.client.HttpClientSettings;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StreamUtils;
@@ -18,10 +20,8 @@ import tools.jackson.databind.json.JsonMapper;
 
 // Một lời gọi HTTP tới Shopee Open API v2: ký, gửi, đọc phong bì {error, message, request_id, response}, phân loại lỗi.
 // Không biết gì về đơn hay token; ShopeeOrders và ShopeeAuth dựng tham số và đọc response.
-//
-// CASE 7: lớp này CỐ Ý chưa có timeout, retry, circuit breaker hay bulkhead. RestClient.Builder là bản Spring Boot tự
-// cấu hình (JDK HttpClient), và Boot không đặt connect timeout hay read timeout nếu không khai spring.http.clients.*:
-// sàn không trả lời thì lời gọi chờ mãi. Chủ repo thêm phần đó (docs/cases/07-resilience.md), ở đây hoặc bọc bên ngoài.
+// Case 7: mọi lời gọi đi qua ShopeeResilience (hạn chót của việc, thử lại có ngân sách, circuit breaker theo nhóm
+// endpoint), và HTTP client có connect timeout và read timeout riêng của Shopee, không dùng spring.http.clients.*.
 @Component
 class ShopeeClient {
 
@@ -31,38 +31,52 @@ class ShopeeClient {
 
     private final RestClient http;
     private final ShopeeProperties properties;
+    private final ShopeeResilience resilience;
     private final JsonMapper json;
     private final Clock clock;
 
-    ShopeeClient(RestClient.Builder builder, ShopeeProperties properties, JsonMapper json, Clock clock) {
-        this.http = builder.baseUrl(properties.baseUrl().toString()).build();
+    ShopeeClient(RestClient.Builder builder, ShopeeProperties properties, ShopeeResilience resilience,
+                 JsonMapper json, Clock clock) {
+        // Request factory riêng: timeout của sàn khác timeout của mọi HTTP client khác trong service.
+        this.http = builder.baseUrl(properties.baseUrl().toString())
+                .requestFactory(ClientHttpRequestFactoryBuilder.jdk().build(HttpClientSettings.defaults()
+                        .withConnectTimeout(properties.connectTimeout())
+                        .withReadTimeout(properties.readTimeout())))
+                .build();
         this.properties = properties;
+        this.resilience = resilience;
         this.json = json;
         this.clock = clock;
     }
 
-    // Shop API (GET): ký bằng partner_id + path + timestamp + access_token + shop_id. Trả field "response".
+    // Shop API (GET), nhóm orders: ký bằng partner_id + path + timestamp + access_token + shop_id. Trả "response".
+    // Ký lại ở mỗi lần thử: timestamp phải mới (sàn từ chối request cũ hơn 5 phút).
     JsonNode getShop(String path, long shopId, String accessToken, Map<String, String> params) {
-        long timestamp = clock.instant().getEpochSecond();
-        String sign = ShopeeSigner.signShop(properties.partnerKey(), properties.partnerId(), path, timestamp,
-                accessToken, shopId);
-        JsonNode body = send(path, () -> http.get().uri(uri -> {
-            common(uri.path(path), timestamp, sign)
-                    .queryParam("access_token", accessToken)
-                    .queryParam("shop_id", shopId);
-            params.forEach(uri::queryParam);
-            return uri.build();
-        }));
-        return body.path("response");
+        return resilience.orders(() -> {
+            long timestamp = clock.instant().getEpochSecond();
+            String sign = ShopeeSigner.signShop(properties.partnerKey(), properties.partnerId(), path, timestamp,
+                    accessToken, shopId);
+            JsonNode body = send(path, () -> http.get().uri(uri -> {
+                common(uri.path(path), timestamp, sign)
+                        .queryParam("access_token", accessToken)
+                        .queryParam("shop_id", shopId);
+                params.forEach(uri::queryParam);
+                return uri.build();
+            }));
+            return body.path("response");
+        });
     }
 
-    // Public API (POST, body JSON): ký bằng partner_id + path + timestamp. Trả cả phong bì: token nằm ở cấp ngoài cùng.
+    // Public API (POST, body JSON), nhóm auth: ký bằng partner_id + path + timestamp. Trả cả phong bì: token nằm ở cấp
+    // ngoài cùng.
     JsonNode postPublic(String path, Map<String, Object> requestBody) {
-        long timestamp = clock.instant().getEpochSecond();
-        String sign = ShopeeSigner.signPublic(properties.partnerKey(), properties.partnerId(), path, timestamp);
-        return send(path, () -> http.post()
-                .uri(uri -> common(uri.path(path), timestamp, sign).build())
-                .body(requestBody));
+        return resilience.auth(() -> {
+            long timestamp = clock.instant().getEpochSecond();
+            String sign = ShopeeSigner.signPublic(properties.partnerKey(), properties.partnerId(), path, timestamp);
+            return send(path, () -> http.post()
+                    .uri(uri -> common(uri.path(path), timestamp, sign).build())
+                    .body(requestBody));
+        });
     }
 
     long partnerId() {
@@ -89,7 +103,8 @@ class ShopeeClient {
             raw = request.spec().exchange((req, res) ->
                     new Raw(res.getStatusCode().value(), StreamUtils.copyToByteArray(res.getBody())));
         } catch (RestClientException e) {
-            // Không kết nối được, mất kết nối giữa chừng, đọc thân lỗi. Có thể sàn ĐÃ nhận và xử lý request.
+            // Không kết nối được, connect timeout, read timeout, mất kết nối giữa chừng. Trừ lỗi kết nối, sàn có thể ĐÃ
+            // nhận và xử lý request: vì vậy nhóm auth không thử lại.
             throw new MarketplaceUnavailableException("Shopee %s: I/O error: %s".formatted(path, e.getMessage()), e);
         }
         HttpStatusCode status = HttpStatusCode.valueOf(raw.status());
