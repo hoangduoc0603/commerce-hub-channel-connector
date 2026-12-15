@@ -38,7 +38,7 @@ dependencies {
 
     // Cùng lý do với workspace (G1-07): kafka-clients 4.4.0 kéo lz4-java và snappy-java có CVE HIGH.
     constraints {
-        runtimeOnly 'at.yawk.lz4:lz4-java:1.11.4'
+        runtimeOnly 'at.yawk.lz4:lz4-java:1.15.0'
         runtimeOnly 'org.xerial.snappy:snappy-java:1.1.10.12'
     }
 
