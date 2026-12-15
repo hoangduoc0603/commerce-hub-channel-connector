@@ -1,6 +1,7 @@
 package io.github.hoangduoc0603.commercehub.connector.application;
 
 import io.github.hoangduoc0603.commercehub.connector.application.port.in.SyncWorker;
+import io.github.hoangduoc0603.commercehub.connector.application.port.out.MarketplaceRateLimitedException;
 import io.github.hoangduoc0603.commercehub.connector.application.port.out.MarketplaceUnavailableException;
 import io.github.hoangduoc0603.commercehub.connector.application.port.out.SyncCursorRepository;
 import io.github.hoangduoc0603.commercehub.connector.application.port.out.SyncQueue;
@@ -81,6 +82,18 @@ class SyncWorkerService implements SyncWorker {
             if (!syncQueue.complete(sync, instanceId, done.checkpoint(), done.nextRunIn())) {
                 logLostLease(sync);
             }
+        } catch (MarketplaceRateLimitedException e) {
+            // Case 8: Shop chưa tới lượt gọi sàn. Hẹn đúng lúc được gọi lại, không tính là lỗi (backoff không dài thêm,
+            // N4). Phần cửa sổ đã làm được gửi lại ở lần sau; order bỏ bản trùng (case 1).
+            Duration delay = withJitter(e.retryAfter());
+            log.info("{} is rate limited, postponed by {}: {}", sync, delay, e.getMessage());
+            try {
+                if (!syncQueue.postpone(sync, instanceId, delay)) {
+                    logLostLease(sync);
+                }
+            } catch (RuntimeException e2) {
+                log.error("Could not postpone {}; it will be claimed again when its lease expires", sync, e2);
+            }
         } catch (RuntimeException e) {
             Duration delay = properties.backoff().delayAfter(previousFailures);
             logFailure(sync, previousFailures + 1, delay, e);
@@ -92,6 +105,13 @@ class SyncWorkerService implements SyncWorker {
                 log.error("Could not reschedule {}; it will be claimed again when its lease expires", sync, e2);
             }
         }
+    }
+
+    // Chỉ cộng thêm, không bao giờ sớm hơn retryAfter. Nhiều Shop bị chặn cùng lúc (sàn hạ hạn mức cho cả app) sẽ không
+    // cùng tới hạn lại trong một khoảnh khắc.
+    private static Duration withJitter(Duration retryAfter) {
+        long spreadMillis = Math.min(retryAfter.toMillis() / 10, 5_000);
+        return retryAfter.plusMillis(ThreadLocalRandom.current().nextLong(spreadMillis + 1));
     }
 
     // Còn tụt lại thì tới hạn lại ngay, nhưng vẫn trả chỗ: Shop đang kéo bù xếp hàng cùng các Shop khác sau mỗi đoạn.

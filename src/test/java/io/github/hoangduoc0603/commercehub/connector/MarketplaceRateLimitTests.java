@@ -194,19 +194,22 @@ class MarketplaceRateLimitTests extends ShopeeTestSupport {
 
     // ---- Fairness giữa Shop ----
 
-    // Ba Shop bị sàn chặn 30 s và tới hạn trước, ba Shop khỏe tới hạn sau; mỗi vòng instance nhận 3 việc. Shop bị chặn
-    // không được giữ slot: Shop khỏe phải xong gần như ngay, không phải đợi Shop khác hết bị chặn hay hết hạn chót.
-    // Lúc ra đề, test đỏ vì 429 của ba Shop bị chặn làm breaker của nhóm đơn mở (như test trên). Sau đó nó giữ cho việc
-    // khỏi ngồi chờ hết Retry-After, hay chờ token quá lâu, ngay trong slot.
+    // Ba Shop bị sàn chặn 30 s; connector đã biết (mỗi Shop đã nhận một 429). Chúng lại tới hạn trước ba Shop khỏe (như
+    // khi có webhook hay ai đó bấm "đồng bộ ngay"); mỗi vòng instance nhận 3 việc. Shop bị chặn không được giữ slot để
+    // ngồi chờ hết Retry-After: Shop khỏe phải xong gần như ngay, và Shop bị chặn không gửi thêm request nào.
+    // Lúc ra đề, test đỏ vì 429 của ba Shop bị chặn làm breaker của nhóm đơn mở (như test trên).
     @Test
     void N7_blockedShopsDoNotHoldSlotsOfHealthyShops() throws InterruptedException {
         Instant checkpoint = micros(now().minus(Duration.ofMinutes(3)));
         List<ShopRow> blocked = new ArrayList<>();
         for (int i = 0; i < MAX_CONCURRENT; i++) {
             ShopRow shop = connectForOrders(checkpoint);
-            db.setNextRunAt(shop.shopId(), "now() - interval '10 minutes'");
             shopee.block(shopeeId(shop), ORDER, Duration.ofSeconds(30));
             blocked.add(shop);
+        }
+        assertThat(runUntilIdle(RUN_LIMIT)).isEqualTo(MAX_CONCURRENT);
+        for (ShopRow shop : blocked) {
+            db.setNextRunAt(shop.shopId(), "now() - interval '10 minutes'");
         }
         List<ShopRow> healthy = new ArrayList<>();
         for (int i = 0; i < MAX_CONCURRENT; i++) {
@@ -232,7 +235,10 @@ class MarketplaceRateLimitTests extends ShopeeTestSupport {
             await().atMost(HEALTHY_SHOPS_DEADLINE).pollInterval(Duration.ofMillis(100)).untilAsserted(() ->
                     assertThat(healthy).allSatisfy(s ->
                             assertThat(db.cursor(s.shopId()).checkpoint()).isAfter(checkpoint)));
-            assertThat(blocked).allSatisfy(s -> assertThat(db.cursor(s.shopId()).leaseOwner()).isNull());
+            assertThat(blocked).allSatisfy(s -> {
+                assertThat(db.cursor(s.shopId()).leaseOwner()).isNull();
+                assertThat(shopee.requests(ORDER, shopeeId(s))).as("chỉ lần nhận 429").hasSize(1);
+            });
         } finally {
             running.set(false);
             scheduler.join(Duration.ofSeconds(30));

@@ -85,6 +85,24 @@ class JdbcSyncQueue implements SyncQueue {
                 .update() == 1;
     }
 
+    @Override
+    @Transactional
+    public boolean postpone(ClaimedSync sync, String instanceId, Duration nextRunIn) {
+        return jdbc.sql("""
+                        update sync_cursor
+                        set next_run_at = now() + make_interval(secs => :nextRunInSeconds),
+                            lease_owner = null,
+                            lease_until = null
+                        where workspace_id = :workspaceId and shop_id = :shopId and kind = :kind
+                          and lease_owner = :owner and lease_until > now()""")
+                .param("nextRunInSeconds", seconds(nextRunIn))
+                .param("workspaceId", sync.workspaceId())
+                .param("shopId", sync.shopId())
+                .param("kind", sync.kind())
+                .param("owner", instanceId)
+                .update() == 1;
+    }
+
     private static double seconds(Duration duration) {
         return duration.toMillis() / 1000.0;
     }

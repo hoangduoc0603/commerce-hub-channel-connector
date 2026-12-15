@@ -24,6 +24,10 @@ public interface WebhookInbox {
     // Trả về số dòng vừa chuyển Abandoned.
     int retryLater(Collection<UUID> ids, String instanceId);
 
+    // Trong Workspace hiện tại. Shop đang bị giới hạn tốc độ (case 8): hẹn lại sau delay, KHÔNG tăng attempts (bị giới
+    // hạn không được đẩy dòng tới Abandoned). Trả về số dòng đã ghi.
+    int postpone(Collection<UUID> ids, String instanceId, Duration delay);
+
     // Trong Workspace hiện tại. update_time mới nhất từng được push cho mỗi đơn trong danh sách; đơn chưa từng có push
     // thì không có trong map.
     Map<String, Instant> latestPushed(UUID shopId, Collection<String> channelOrderIds);

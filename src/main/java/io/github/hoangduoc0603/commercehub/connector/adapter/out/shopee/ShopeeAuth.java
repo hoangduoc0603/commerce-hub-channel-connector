@@ -40,10 +40,11 @@ class ShopeeAuth implements MarketplaceAuth {
     public TokenGrant refresh(Shop shop, String refreshToken) {
         JsonNode body;
         try {
-            body = client.postPublic(REFRESH_PATH, Map.of(
+            long shopId = Long.parseLong(shop.channelShopId());
+            body = client.postPublic(REFRESH_PATH, shopId, Map.of(
                     "refresh_token", refreshToken,
                     "partner_id", client.partnerId(),
-                    "shop_id", Long.parseLong(shop.channelShopId())));
+                    "shop_id", shopId));
         } catch (ShopeeApiException e) {
             if (REJECTED.contains(e.error())
                     || ("error_auth".equals(e.error()) && e.getMessage().contains("refresh_token"))) {

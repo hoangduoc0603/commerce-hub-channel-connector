@@ -43,6 +43,10 @@ spring:
     redis:
       host: ${CONNECTOR_REDIS_HOST:localhost}
       port: ${CONNECTOR_REDIS_PORT:6379}
+      # Mặc định của Lettuce là 60 s. Một lần hỏi bộ giới hạn chậm hơn mức này thì bộ giới hạn cho qua (fail open) thay
+      # vì giữ slot của việc; p99 bình thường dưới 1 ms.
+      timeout: 500ms
+      connect-timeout: 1s
 
 connector:
   sync:
@@ -98,6 +102,15 @@ connector:
         slow-call-rate-percent: 80
         open-wait: 30s
         half-open-calls: 3
+      # Case 8 (N8, AS-08: sàn cho 10 request/s mỗi Shop × nhóm). 80% hạn mức của sàn: chừa chỗ cho độ trễ mạng dao
+      # động. Burst 4: đủ cho một trang list + vài lô detail đi liền, không dồn cả 10 vào một khoảnh khắc.
+      rate-limit:
+        per-second: 8
+        burst: 4
+        # Chờ chỗ lâu hơn thì trả việc về hàng đợi: giữ slot chỉ để ngủ là lấy chỗ của Shop khác (N7).
+        max-wait: 1s
+        # 429 không kèm Retry-After (AS-15).
+        default-retry-after: 5s
     auth:
       # Refresh token xoay vòng: gửi lại một refresh đã tới sàn chắc chắn bị từ chối (BR-10).
       max-attempts: 1
@@ -113,6 +126,12 @@ connector:
         slow-call-rate-percent: 80
         open-wait: 30s
         half-open-calls: 2
+      # Refresh 4 giờ một lần mỗi Shop: gần như không bao giờ chạm. Có để 429 của nhóm auth cũng được ghi nhớ.
+      rate-limit:
+        per-second: 1
+        burst: 2
+        max-wait: 1s
+        default-retry-after: 5s
 
   # Webhook inbox (case 6, F5.2a, F5.2b). Lý do từng số: docs/cases/06-webhook.md mục "Quyết định".
   webhook:

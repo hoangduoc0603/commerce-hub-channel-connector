@@ -13,6 +13,7 @@ import java.util.concurrent.Semaphore;
 import io.github.hoangduoc0603.commercehub.connector.application.port.in.WebhookWorker;
 import io.github.hoangduoc0603.commercehub.connector.application.port.out.ChannelOrderPublisher;
 import io.github.hoangduoc0603.commercehub.connector.application.port.out.ChannelOrderSynced;
+import io.github.hoangduoc0603.commercehub.connector.application.port.out.MarketplaceRateLimitedException;
 import io.github.hoangduoc0603.commercehub.connector.application.port.out.MarketplaceOrders;
 import io.github.hoangduoc0603.commercehub.connector.application.port.out.ShopRepository;
 import io.github.hoangduoc0603.commercehub.connector.application.port.out.WebhookInbox;
@@ -110,6 +111,17 @@ class WebhookWorkerService implements WebhookWorker {
             List<ChannelOrderSynced> synced = CallDeadline.callWithin(deadline, () -> fetch(shop.get(), orderIds));
             publisher.publish(synced);
             markDone(ids, instanceId, shopId);
+        } catch (MarketplaceRateLimitedException e) {
+            // Case 8: Shop chưa tới lượt gọi sàn. Hẹn lại đúng lúc đó, không tăng attempts: bị giới hạn lâu không được
+            // đẩy dòng tới Abandoned.
+            log.info("Webhooks of shop {} are rate limited, postponed by {}: {}", shopId, e.retryAfter(),
+                    e.getMessage());
+            try {
+                inbox.postpone(ids, instanceId, e.retryAfter());
+            } catch (RuntimeException e2) {
+                log.error("Could not postpone webhooks of shop {}; they will be claimed again when the lease "
+                        + "expires", shopId, e2);
+            }
         } catch (RuntimeException e) {
             log.warn("Could not process {} webhook(s) of shop {}, retrying later: {}", ids.size(), shopId,
                     e.toString());

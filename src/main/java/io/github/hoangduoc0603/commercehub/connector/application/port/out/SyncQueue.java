@@ -22,6 +22,11 @@ public interface SyncQueue {
     // Việc lỗi: giữ checkpoint, tăng số lần lỗi liên tiếp, lùi lịch và nhả lease. false: như trên.
     boolean retryLater(ClaimedSync sync, String instanceId, Duration nextRunIn);
 
+    // Việc chưa được làm vì Shop đang bị giới hạn tốc độ (case 8): giữ checkpoint, KHÔNG tăng số lần lỗi, hẹn lại sau
+    // nextRunIn và nhả lease. Bị giới hạn không phải lỗi: tính là lỗi thì backoff của việc dài dần theo một thứ chỉ
+    // là "chưa tới lượt". false: như trên.
+    boolean postpone(ClaimedSync sync, String instanceId, Duration nextRunIn);
+
     // Chỉ ID: mọi dữ liệu khác đọc lại trong context Workspace của việc (ADR-0010, ADR-0015).
     record ClaimedSync(UUID workspaceId, UUID shopId, String kind) {
     }

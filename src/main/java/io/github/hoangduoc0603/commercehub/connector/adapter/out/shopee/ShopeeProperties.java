@@ -33,7 +33,23 @@ public record ShopeeProperties(
             double retryBudgetRatio,
             // Trần của ngân sách, cũng là số lượt có sẵn lúc khởi động.
             int retryBudgetMax,
-            Breaker breaker) {
+            Breaker breaker,
+            RateLimit rateLimit) {
+    }
+
+    // Hạn mức của connector cho MỖI Shop trong nhóm (case 8, SIM-16), dùng chung mọi instance qua Redis. Đặt thấp hơn
+    // hạn mức của sàn: hai request connector cho đi cách nhau đúng nhịp có thể tới sàn sát nhau hơn (độ trễ mạng dao
+    // động), và sàn đếm theo giờ nó nhận.
+    public record RateLimit(
+            // Request mỗi giây ở nhịp đều.
+            double perSecond,
+            // Số request được đi liền nhau khi Shop đã nghỉ đủ lâu.
+            int burst,
+            // Chờ tối đa chừng này trong lời gọi để có chỗ. Lâu hơn thì trả việc về hàng đợi, hẹn đúng lúc có chỗ:
+            // ngồi chờ là giữ slot mà Shop khác đang cần (N7).
+            Duration maxWait,
+            // Sàn trả 429 mà không có Retry-After (AS-15) thì coi như Retry-After bằng chừng này.
+            Duration defaultRetryAfter) {
     }
 
     // Circuit breaker (Resilience4j, count-based). Chỉ lỗi phía sàn mới được tính (MarketplaceUnavailableException).

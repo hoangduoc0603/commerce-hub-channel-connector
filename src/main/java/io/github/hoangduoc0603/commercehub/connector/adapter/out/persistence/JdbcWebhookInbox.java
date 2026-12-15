@@ -113,6 +113,23 @@ class JdbcWebhookInbox implements WebhookInbox {
     }
 
     @Override
+    @Transactional
+    public int postpone(Collection<UUID> ids, String instanceId, Duration delay) {
+        return jdbc.sql("""
+                        update webhook_inbox
+                        set next_attempt_at = now() + make_interval(secs => :delaySeconds),
+                            lease_owner = null,
+                            lease_until = null
+                        where workspace_id = :workspaceId and id in (:ids)
+                          and lease_owner = :owner and lease_until > now()""")
+                .param("delaySeconds", seconds(delay))
+                .param("workspaceId", CurrentWorkspace.id())
+                .param("ids", ids)
+                .param("owner", instanceId)
+                .update();
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public Map<String, Instant> latestPushed(UUID shopId, Collection<String> channelOrderIds) {
         Map<String, Instant> result = new HashMap<>();

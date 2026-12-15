@@ -30,11 +30,24 @@ connector:
         slow-call: 1s
         open-wait: 1s
         half-open-calls: 2
+      # Case 8: sàn giả cho Shop đang thử 3 request/s, burst 3 (MarketplaceRateLimitTests). Connector: 2,5/s, burst 2,
+      # luôn kém sàn ít nhất một chỗ, nên độ trễ dao động giữa hai request không làm sàn trả 429. Một việc 9 request xong
+      # trong 2 + 7 × 0,4 = 2,8 s, dưới hạn chót 4 s.
+      rate-limit:
+        per-second: 2.5
+        burst: 2
+        max-wait: 1s
+        default-retry-after: 2s
     auth:
       breaker:
         minimum-calls: 5
         slow-call: 1s
         open-wait: 1s
+      rate-limit:
+        per-second: 1
+        burst: 2
+        max-wait: 1s
+        default-retry-after: 2s
     # Case 6: URL công khai khác URL test gọi tới (localhost:<cổng ngẫu nhiên>), như sau Gateway.
     push:
       callback-url: https://connector.example.test/webhooks/shopee
