@@ -35,3 +35,17 @@ connector:
         minimum-calls: 5
         slow-call: 1s
         open-wait: 1s
+    # Case 6: URL công khai khác URL test gọi tới (localhost:<cổng ngẫu nhiên>), như sau Gateway.
+    push:
+      callback-url: https://connector.example.test/webhooks/shopee
+  webhook:
+    lease-ttl: 5s
+    # Nhỏ để test hai instance: mỗi instance nhận một nửa của 20 dòng.
+    batch-size: 10
+    max-attempts: 3
+    backoff:
+      initial: 30s
+      max: 15m
+    scheduler:
+      # Test tự gọi WebhookWorker.
+      enabled: false

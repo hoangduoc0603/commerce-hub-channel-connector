@@ -12,6 +12,7 @@ import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.StringDeserializer;
+import org.jspecify.annotations.Nullable;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -28,7 +29,8 @@ final class OrderTopicReader {
     }
 
     record Published(String key, UUID orderId, UUID shopId, UUID workspaceId, String channelOrderId,
-                     Instant channelUpdateTime, String syncSource, boolean hasTypeHeader) {
+                     String channelStatus, @Nullable String status, Instant channelUpdateTime, String syncSource,
+                     boolean hasTypeHeader) {
     }
 
     List<Published> forShop(UUID shopId) {
@@ -60,6 +62,8 @@ final class OrderTopicReader {
                             UUID.fromString(json.path("shopId").asString()),
                             UUID.fromString(json.path("workspaceId").asString()),
                             json.path("channelOrderId").asString(),
+                            json.path("channelStatus").asString(),
+                            json.path("status").isNull() ? null : json.path("status").asString(),
                             Instant.parse(json.path("channelUpdateTime").asString()),
                             json.path("syncSource").asString(),
                             record.headers().lastHeader("__TypeId__") != null));

@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.UUID;
 
 import com.fasterxml.uuid.Generators;
@@ -45,11 +46,16 @@ final class ConnectorDb {
     }
 
     // Dòng shop_authorization như nằm trên đĩa (ciphertext, chưa giải mã).
+    // Dòng webhook_inbox (case 6).
+    record InboxRow(String channelOrderId, String channelStatus, String status, int attempts, Instant nextAttemptAt,
+                    @Nullable String leaseOwner) {
+    }
+
     record AuthorizationRow(byte[] tokens, long keyId, long tokenVersion, @Nullable String refreshOwner) {
     }
 
     void truncate() {
-        jdbc.sql("truncate shop_authorization, sync_cursor, shop").update();
+        jdbc.sql("truncate webhook_inbox, shop_authorization, sync_cursor, shop").update();
     }
 
     // Shop Active chưa có dòng sync_cursor nào (case 4 tự thêm dòng TOKEN khi cần).
@@ -172,6 +178,40 @@ final class ConnectorDb {
     // Đưa việc về trạng thái tới hạn (như thể đã chờ xong backoff hoặc chu kỳ). Không chạm cột lease.
     void makeDue(UUID shopId) {
         setNextRunAt(shopId, "now() - interval '1 second'");
+    }
+
+    List<InboxRow> inbox(UUID shopId) {
+        return jdbc.sql("""
+                        select channel_order_id, channel_status, status, attempts, next_attempt_at, lease_owner
+                        from webhook_inbox where shop_id = ? order by received_at, id""")
+                .param(shopId)
+                .query((rs, rowNum) -> new InboxRow(
+                        rs.getString("channel_order_id"),
+                        rs.getString("channel_status"),
+                        rs.getString("status"),
+                        rs.getInt("attempts"),
+                        instant(rs.getObject("next_attempt_at", OffsetDateTime.class)),
+                        rs.getString("lease_owner")))
+                .list();
+    }
+
+    int inboxSize() {
+        return jdbc.sql("select count(*) from webhook_inbox").query(Integer.class).single();
+    }
+
+    // Như thể backoff của các dòng Pending đã hết.
+    void makeInboxDue(UUID shopId) {
+        jdbc.sql("update webhook_inbox set next_attempt_at = now() - interval '1 second' where shop_id = ?")
+                .param(shopId)
+                .update();
+    }
+
+    // Đặt received_at về quá khứ để thử phần dọn dòng cũ.
+    void ageInbox(UUID shopId, String interval) {
+        jdbc.sql("update webhook_inbox set received_at = now() - cast(? as interval) where shop_id = ?")
+                .param(interval)
+                .param(shopId)
+                .update();
     }
 
     Instant dbNow() {

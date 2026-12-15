@@ -70,6 +70,9 @@ connector:
     base-url: ${SHOPEE_BASE_URL:https://partner.shopeemobile.com}
     partner-id: ${SHOPEE_PARTNER_ID:0}
     partner-key: ${SHOPEE_PARTNER_KEY:}
+    # Case 6: URL đúng như khai trên Console, vì nó nằm trong chuỗi được ký. Lab: URL công khai qua Gateway.
+    push:
+      callback-url: ${SHOPEE_PUSH_CALLBACK_URL:https://connector.invalid/webhooks/shopee}
     # Case 7 (N7, N8, N4). Lý do từng số: docs/cases/07-resilience.md mục "Quyết định".
     # p99 bình thường của API đơn khoảng 0,5 s. 5 s là "chắc chắn hỏng", và 2 lần × 5 s vẫn nhỏ so với lease 5 phút.
     connect-timeout: 2s
@@ -103,6 +106,26 @@ connector:
         slow-call-rate-percent: 80
         open-wait: 30s
         half-open-calls: 2
+
+  # Webhook inbox (case 6, F5.2a, F5.2b). Lý do từng số: docs/cases/06-webhook.md mục "Quyết định".
+  webhook:
+    # Một lô gọi sàn tối đa vài lần get_order_detail (50 đơn mỗi lần), mỗi lần tối đa 2 × 5 s (case 7).
+    lease-ttl: 1m
+    batch-size: 100
+    max-concurrent: 8
+    # 10 lần với backoff 10 s, 20 s… trần 15 phút: khoảng 1,5 giờ thử. Sau đó đối soát lo.
+    max-attempts: 10
+    backoff:
+      initial: 10s
+      max: 15m
+    # Dài hơn nhiều so với khoảng đối soát nhìn lại (poll 5 phút, chồng lấn 10 phút) và lịch gửi lại của Shopee (3 giờ).
+    retention: 7d
+    # Push thường tới trong vài giây; lần gửi lại đầu của Shopee là sau 300 s, khi đó đã tính là "mất ở lần đầu".
+    reconciliation-grace: 1m
+    scheduler:
+      enabled: true
+      poll-interval-ms: 1000
+      purge-interval-ms: 3600000
 
 logging:
   structured:

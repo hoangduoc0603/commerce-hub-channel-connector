@@ -1,9 +1,11 @@
 package io.github.hoangduoc0603.commercehub.connector.adapter.out.persistence;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 import io.github.hoangduoc0603.commercehub.connector.application.port.out.ShopRepository;
+import io.github.hoangduoc0603.commercehub.connector.application.port.out.ShopRepository.ShopRef;
 import io.github.hoangduoc0603.commercehub.connector.domain.Shop;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -29,5 +31,15 @@ class JdbcShopRepository implements ShopRepository {
                 .param(shopId)
                 .query(Shop.class)
                 .optional();
+    }
+
+    // Không @Transactional: một câu lệnh, không cần Workspace (hàm SECURITY DEFINER của role BYPASSRLS).
+    @Override
+    public List<ShopRef> findActiveByChannelShopId(String marketplace, String channelShopId) {
+        return jdbc.sql("select workspace_id, shop_id from find_active_shops_by_channel_id(?, ?)")
+                .param(marketplace)
+                .param(channelShopId)
+                .query(ShopRef.class)
+                .list();
     }
 }

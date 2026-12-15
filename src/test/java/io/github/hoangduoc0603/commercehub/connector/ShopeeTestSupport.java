@@ -17,6 +17,7 @@ import io.github.hoangduoc0603.commercehub.connector.ConnectorDb.ShopRow;
 import io.github.hoangduoc0603.commercehub.connector.adapter.out.shopee.ShopeeResilience;
 import io.github.hoangduoc0603.commercehub.connector.application.CurrentWorkspace;
 import io.github.hoangduoc0603.commercehub.connector.application.port.in.SyncWorker;
+import io.github.hoangduoc0603.commercehub.connector.application.port.in.WebhookWorker;
 import io.github.hoangduoc0603.commercehub.connector.application.port.out.ShopAuthorizationRepository;
 import io.github.hoangduoc0603.commercehub.connector.domain.ShopAuthorization;
 import io.github.hoangduoc0603.commercehub.connector.domain.TokenGrant;
@@ -24,11 +25,13 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 
-// Chung cho test case 7: app thật, adapter Shopee thật qua HTTP tới FakeShopeeServer, PostgreSQL và Kafka thật.
-// Context riêng (container riêng) với các test dùng sàn giả ở cổng (SyncTestSupport).
-@SpringBootTest
+// Chung cho test case 7 và case 6: app thật, adapter Shopee thật qua HTTP tới FakeShopeeServer, PostgreSQL và Kafka
+// thật. Context riêng (container riêng) với các test dùng sàn giả ở cổng (SyncTestSupport). RANDOM_PORT: case 6 gửi
+// webhook vào endpoint thật qua HTTP, như Shopee.
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import({TestcontainersConfiguration.class, FakeShopeeConfiguration.class})
 abstract class ShopeeTestSupport {
 
@@ -41,6 +44,12 @@ abstract class ShopeeTestSupport {
 
     @Autowired
     SyncWorker worker;
+
+    @Autowired
+    WebhookWorker webhookWorker;
+
+    @LocalServerPort
+    int port;
 
     @Autowired
     FakeShopeeServer shopee;
@@ -118,6 +127,11 @@ abstract class ShopeeTestSupport {
             }
             return total;
         });
+    }
+
+    // Một lô xử lý webhook inbox của instance A, như WebhookScheduler.tick. Trả số dòng đã nhận.
+    int processWebhooks(Duration limit) {
+        return within(limit, "processDueOnce", () -> webhookWorker.processDueOnce(A));
     }
 
     <T> T within(Duration limit, String what, Callable<T> work) {

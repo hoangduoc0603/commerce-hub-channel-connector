@@ -22,7 +22,7 @@ public record ChannelOrderSynced(
         boolean cancellationRequested,
         Instant channelCreatedAt,
         Instant channelUpdateTime,
-        // "Poll" | "Backfill"
+        // "Poll" | "Backfill" | "Webhook"
         String syncSource,
         boolean cod,
         long totalAmountMinor,
@@ -33,6 +33,8 @@ public record ChannelOrderSynced(
 
     public static final String POLL = "Poll";
     public static final String BACKFILL = "Backfill";
+    // Lấy chi tiết sau khi nhận webhook (case 6, F5.2a).
+    public static final String WEBHOOK = "Webhook";
 
     public record Recipient(String name, String phone, String addressText) {
 
