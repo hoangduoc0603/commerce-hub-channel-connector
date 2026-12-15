@@ -49,6 +49,15 @@ import tools.jackson.databind.json.JsonMapper;
 //   failShop      — mọi request của một Shop lỗi (token Shop hỏng); Shop khác bình thường.
 // Ghi lại mọi request để test đếm như bộ đếm của Simulator (N8): theo nhóm, theo Shop, và số request "khác nhau" (bỏ
 // timestamp, sign, access_token: một lần retry của cùng lời gọi có cùng khóa).
+//
+// Rate limit (SIM-16 thu nhỏ, case 8), theo Shop × nhóm endpoint, mặc định tắt (không giới hạn):
+//   quota         — token bucket của sàn: perSecond token/giây, chứa tối đa perSecond token (burst bằng 1 giây hạn
+//                   mức), đầy lúc đặt. Hết token thì 429. Đổi được trong lúc chạy.
+//   block         — Shop bị chặn trong một khoảng: mọi request của nó là 429 (sàn hạ hạn mức tạm thời).
+//   429 có body {"error":"error_too_many_request"} và header Retry-After (giây, làm tròn lên) tới lúc có token hoặc
+//   hết chặn. Tắt header bằng retryAfterHeader(false). Định dạng là giả định AS-15 (SRS chương 9), chưa xác minh.
+//   Hạn chế app: quá RESTRICT_AFTER lần 429 cho cùng Shop × nhóm trong RESTRICT_WINDOW thì sàn hạn chế CẢ app (N8):
+//   mọi request sau đó, của mọi Shop, nhận 403 error_permission tới khi reset. Giống Shopee, cần thao tác tay để gỡ.
 final class FakeShopeeServer implements AutoCloseable {
 
     static final long PARTNER_ID = 2_100_001L;
@@ -64,6 +73,47 @@ final class FakeShopeeServer implements AutoCloseable {
     enum Group { ORDER, AUTH }
 
     record Request(Group group, String path, long shopId, String key, Instant at) {
+    }
+
+    // Một lần sàn trả 429.
+    record Rejection(Group group, long shopId, Instant at, @Nullable Long retryAfterSeconds) {
+    }
+
+    // Quá chừng này lần 429 cho cùng Shop × nhóm trong RESTRICT_WINDOW thì app bị hạn chế (SIM-16: "vượt ngưỡng cấu
+    // hình"). Một lời gọi bị 429 một lần là bình thường; gửi tiếp vào sàn đang chặn mới là "retry dồn dập".
+    static final int RESTRICT_AFTER = 5;
+    static final Duration RESTRICT_WINDOW = Duration.ofSeconds(10);
+
+    private record QuotaKey(long shopId, Group group) {
+    }
+
+    // Token bucket của sàn cho một Shop × nhóm.
+    private static final class Bucket {
+        final double perSecond;
+        double tokens;
+        long lastNanos;
+
+        Bucket(double perSecond) {
+            this.perSecond = perSecond;
+            this.tokens = capacity();
+            this.lastNanos = System.nanoTime();
+        }
+
+        double capacity() {
+            return Math.max(1, perSecond);
+        }
+
+        // Lấy một token nếu có; không thì trả thời gian tới lúc có token.
+        @Nullable Duration take() {
+            long now = System.nanoTime();
+            tokens = Math.min(capacity(), tokens + (now - lastNanos) / 1e9 * perSecond);
+            lastNanos = now;
+            if (tokens >= 1) {
+                tokens -= 1;
+                return null;
+            }
+            return Duration.ofNanos((long) Math.ceil((1 - tokens) / perSecond * 1e9));
+        }
     }
 
     // Kịch bản lỗi của một nhóm endpoint.
@@ -103,6 +153,11 @@ final class FakeShopeeServer implements AutoCloseable {
     private final Map<Group, AtomicInteger> inFlight = new ConcurrentHashMap<>();
     private final Map<Group, AtomicInteger> peakInFlight = new ConcurrentHashMap<>();
     private final AtomicReference<CountDownLatch> hangRelease = new AtomicReference<>(new CountDownLatch(1));
+    private final Map<QuotaKey, Bucket> buckets = new ConcurrentHashMap<>();
+    private final Map<QuotaKey, Instant> blockedUntil = new ConcurrentHashMap<>();
+    private final List<Rejection> rejections = new CopyOnWriteArrayList<>();
+    private volatile boolean retryAfterHeader = true;
+    private volatile boolean restricted;
 
     FakeShopeeServer() {
         try {
@@ -131,6 +186,11 @@ final class FakeShopeeServer implements AutoCloseable {
         requests.clear();
         shops.clear();
         peakInFlight.values().forEach(n -> n.set(0));
+        buckets.clear();
+        blockedUntil.clear();
+        rejections.clear();
+        retryAfterHeader = true;
+        restricted = false;
     }
 
     @Override
@@ -258,6 +318,35 @@ final class FakeShopeeServer implements AutoCloseable {
         return new Fail(status, error, message);
     }
 
+    // ---- Rate limit (SIM-16) ----
+
+    // Hạn mức của Shop × nhóm: perSecond request/giây, burst perSecond. Đặt lại thì bucket đầy lại.
+    void quota(long shopId, Group group, double perSecond) {
+        buckets.put(new QuotaKey(shopId, group), new Bucket(perSecond));
+    }
+
+    // Sàn chặn Shop × nhóm trong khoảng này: mọi request là 429, Retry-After là thời gian còn lại.
+    void block(long shopId, Group group, Duration duration) {
+        blockedUntil.put(new QuotaKey(shopId, group), Instant.now().plus(duration));
+    }
+
+    void retryAfterHeader(boolean enabled) {
+        retryAfterHeader = enabled;
+    }
+
+    List<Rejection> rejected(Group group) {
+        return rejections.stream().filter(r -> r.group() == group).toList();
+    }
+
+    List<Rejection> rejected(Group group, long shopId) {
+        return rejections.stream().filter(r -> r.group() == group && r.shopId() == shopId).toList();
+    }
+
+    // App đã bị sàn hạn chế vì gửi dồn dập vào Shop đang bị chặn (N8: phải luôn là false).
+    boolean restricted() {
+        return restricted;
+    }
+
     // ---- Bộ đếm ----
 
     List<Request> requests(Group group) {
@@ -303,6 +392,9 @@ final class FakeShopeeServer implements AutoCloseable {
             }
             byte[] bytes = JSON.writeValueAsBytes(response.body());
             exchange.getResponseHeaders().set("Content-Type", "application/json");
+            if (response.retryAfterSeconds() != null) {
+                exchange.getResponseHeaders().set("Retry-After", Long.toString(response.retryAfterSeconds()));
+            }
             exchange.sendResponseHeaders(response.status(), bytes.length);
             try (var out = exchange.getResponseBody()) {
                 out.write(bytes);
@@ -315,7 +407,11 @@ final class FakeShopeeServer implements AutoCloseable {
         }
     }
 
-    private record Response(int status, Map<String, Object> body, boolean hang) {
+    private record Response(int status, Map<String, Object> body, boolean hang, @Nullable Long retryAfterSeconds) {
+
+        Response(int status, Map<String, Object> body, boolean hang) {
+            this(status, body, hang, null);
+        }
 
         static Response ok(Map<String, Object> body) {
             return new Response(200, body, false);
@@ -331,6 +427,14 @@ final class FakeShopeeServer implements AutoCloseable {
         Fail invalid = checkCommon(group, path, query, shopId);
         if (invalid != null) {
             return Response.error(invalid);
+        }
+        if (restricted) {
+            return Response.error(new Fail(403, "error_permission",
+                    "App is restricted for sending too many requests while being rate limited."));
+        }
+        Response limited = rateLimit(group, shopId);
+        if (limited != null) {
+            return limited;
         }
         Fail shopFault = shopFaults.get(shopId);
         if (shopFault != null) {
@@ -365,6 +469,39 @@ final class FakeShopeeServer implements AutoCloseable {
         };
         // AUTH treo SAU khi đã xoay vòng: đúng ca "sàn đã đổi token nhưng response không về".
         return hang ? new Response(response.status(), response.body(), true) : response;
+    }
+
+    // Chặn trước, rồi token bucket. Request bị 429 không tiêu token.
+    private @Nullable Response rateLimit(Group group, long shopId) {
+        QuotaKey key = new QuotaKey(shopId, group);
+        Instant now = Instant.now();
+        Duration wait = null;
+        Instant until = blockedUntil.get(key);
+        if (until != null && now.isBefore(until)) {
+            wait = Duration.between(now, until);
+        } else {
+            Bucket bucket = buckets.get(key);
+            if (bucket != null) {
+                synchronized (bucket) {
+                    wait = bucket.take();
+                }
+            }
+        }
+        if (wait == null) {
+            return null;
+        }
+        long seconds = Math.max(1, (wait.toNanos() + 999_999_999L) / 1_000_000_000L);
+        Long header = retryAfterHeader ? seconds : null;
+        rejections.add(new Rejection(group, shopId, now, header));
+        Instant windowStart = now.minus(RESTRICT_WINDOW);
+        long recent = rejections.stream()
+                .filter(r -> r.group() == group && r.shopId() == shopId && r.at().isAfter(windowStart))
+                .count();
+        if (recent > RESTRICT_AFTER) {
+            restricted = true;
+        }
+        return new Response(429, envelope("error_too_many_request", "Too many requests, please try later."), false,
+                header);
     }
 
     private @Nullable Fail checkCommon(Group group, String path, Map<String, String> query, long shopId) {

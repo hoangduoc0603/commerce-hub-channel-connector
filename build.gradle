@@ -35,6 +35,9 @@ dependencies {
     // breaker dựng bằng code trong adapter, cấu hình ở connector.shopee.*. Retry và retry budget tự viết.
     implementation 'io.github.resilience4j:resilience4j-circuitbreaker:2.4.0'
     implementation 'io.github.resilience4j:resilience4j-micrometer:2.4.0'
+    // Rate limit phân tán theo Shop × nhóm endpoint (case 8): trạng thái giới hạn chung cho mọi instance. Lettuce qua
+    // Spring Data Redis, mặc định của Boot.
+    implementation 'org.springframework.boot:spring-boot-starter-data-redis'
 
     // Cùng lý do với workspace (G1-07): kafka-clients 4.4.0 kéo lz4-java và snappy-java có CVE HIGH.
     constraints {

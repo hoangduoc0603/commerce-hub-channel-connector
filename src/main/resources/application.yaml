@@ -37,6 +37,13 @@ spring:
     hikari:
       pool-name: channel-connector
 
+  # Case 8: trạng thái rate limit dùng chung giữa các instance. Lab chưa có Redis; khi lên lab thì trỏ vào Redis trong
+  # cụm. Tên biến có tiền tố riêng: Service tên "redis" cùng namespace sẽ làm kubelet tiêm REDIS_PORT=tcp://… vào pod.
+  data:
+    redis:
+      host: ${CONNECTOR_REDIS_HOST:localhost}
+      port: ${CONNECTOR_REDIS_PORT:6379}
+
 connector:
   sync:
     # Tên pod để đọc log, cộng phần ngẫu nhiên cho mỗi lần khởi động. Container khởi động lại trong cùng pod giữ nguyên

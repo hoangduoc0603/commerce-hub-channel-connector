@@ -22,7 +22,7 @@ import org.testcontainers.utility.MountableFile;
 // Chép mẫu order (lý do từng dòng ghi ở workspace): PostgreSQL + PgBouncer transaction như pg-main trên lab, Kafka như
 // cụm main. Runtime đi qua PgBouncer bằng channel_connector_app; Flyway nối thẳng postgres bằng _migrator.
 // Thêm cho case 2: lớp bọc bơm lỗi quanh publisher của app. Sàn giả ở cổng (case 2, 4) nằm ở FakePortsConfiguration;
-// sàn giả HTTP (case 7) ở FakeShopeeConfiguration.
+// sàn giả HTTP (case 7) ở FakeShopeeConfiguration. Redis cho rate limiter từ case 8.
 @TestConfiguration(proxyBeanMethods = false)
 class TestcontainersConfiguration {
 
@@ -31,6 +31,9 @@ class TestcontainersConfiguration {
             "ghcr.io/cloudnative-pg/pgbouncer:1.25.2-202609221033-trixie@sha256:b15c428057d1ffbc19fb70496911a5f1a47066dcc1315bf794f4e85ade29e2e5";
     static final int PGBOUNCER_PORT = 6432;
     static final String KAFKA_IMAGE = "apache/kafka:4.3.2";
+    // Case 8: rate limiter dùng chung giữa các instance.
+    static final String REDIS_IMAGE = "redis:7.4-alpine";
+    static final int REDIS_PORT = 6379;
 
     static final String ORDERS_TOPIC = "channel.orders";
     static final int PARTITIONS = 3;
@@ -74,6 +77,13 @@ class TestcontainersConfiguration {
             throw new IllegalStateException("Could not create topics", e);
         }
         return kafka;
+    }
+
+    // GenericContainer không cho Boot biết image là gì: name = "redis" để có DataRedisConnectionDetails.
+    @Bean
+    @ServiceConnection(name = "redis")
+    GenericContainer<?> redis() {
+        return new GenericContainer<>(REDIS_IMAGE).withExposedPorts(REDIS_PORT);
     }
 
     @Bean
