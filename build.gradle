@@ -1,6 +1,6 @@
 plugins {
     id 'java'
-    id 'org.springframework.boot' version '4.2.0'
+    id 'org.springframework.boot' version '4.2.1'
     id 'io.spring.dependency-management' version '1.1.7'
 }
 
@@ -41,12 +41,12 @@ dependencies {
 
     // Cùng lý do với workspace (G1-07): kafka-clients 4.4.0 kéo lz4-java và snappy-java có CVE HIGH.
     constraints {
-        runtimeOnly 'at.yawk.lz4:lz4-java:1.11.4'
+        runtimeOnly 'at.yawk.lz4:lz4-java:1.16.0'
         runtimeOnly 'org.xerial.snappy:snappy-java:1.1.10.12'
     }
 
     // UUIDv7 cho eventId, UUIDv5 cho ID tất định (ADR-0009). Cùng bản với workspace.
-    implementation 'com.fasterxml.uuid:java-uuid-generator:5.2.0'
+    implementation 'com.fasterxml.uuid:java-uuid-generator:5.2.1'
 
     // Mã hóa token sàn khi lưu (N11, ADR-0016, case 4).
     implementation 'com.google.crypto.tink:tink:1.24.0'
